@@ -13,6 +13,7 @@ Various routines that help with validation of translations.
 from __future__ import annotations
 
 from collections.abc import Callable
+from string import Formatter
 
 from babel.messages.catalog import PYTHON_FORMAT, Catalog, Message, TranslationError
 
@@ -63,6 +64,27 @@ def python_format(catalog: Catalog | None, message: Message) -> None:
         for msgstr in msgstrs[1:]:
             if msgstr:
                 _validate_format(msgids[1], msgstr)
+
+
+def python_brace_format(catalog: Catalog | None, message: Message) -> None:
+    """Verify the brace-format placeholders in the translation."""
+    if 'python-brace-format' not in message.flags:
+        return
+    msgids = message.id
+    if not isinstance(msgids, (list, tuple)):
+        msgids = (msgids,)
+    msgstrs = message.string
+    if not isinstance(msgstrs, (list, tuple)):
+        msgstrs = (msgstrs,)
+
+    if msgstrs[0]:
+        _validate_brace_format(msgids[0], msgstrs[0])
+    if message.pluralizable:
+        if msgstrs[0] and len(msgstrs) == 1:
+            _validate_brace_format(msgids[1], msgstrs[0])
+        for msgstr in msgstrs[1:]:
+            if msgstr:
+                _validate_brace_format(msgids[1], msgstr)
 
 
 def _validate_format(format: str, alternative: str) -> None:
@@ -166,6 +188,72 @@ def _validate_format(format: str, alternative: str) -> None:
                 )
 
 
+def _parse_brace_format(string: str) -> tuple[set[str], int]:
+    """Split a brace-format string into its named and positional placeholders.
+
+    Returns the set of named placeholders and the number of positional
+    placeholders.  Raises ``TranslationError`` if the string is not a valid
+    ``str.format`` format string.
+    """
+    named: set[str] = set()
+    positional = 0
+    try:
+        for _, field_name, _, _ in Formatter().parse(string):
+            if field_name is None:
+                continue
+            # '' (automatic numbering) and digits (manual numbering) are
+            # positional; anything else is a name, kept whole, since
+            # ``{current.__name__}`` and ``{current__name__}`` name
+            # different placeholders.
+            if field_name == '' or field_name.isdigit():
+                positional += 1
+            else:
+                named.add(field_name)
+    except ValueError as error:
+        raise TranslationError(f'invalid brace-format syntax: {error}') from error
+    return named, positional
+
+
+def _validate_brace_format(format: str, alternative: str) -> None:
+    """Test brace-format placeholders in `alternative` against `format`.
+
+    `format` can be the msgid of a message and `alternative` one of the
+    `msgstr`\\s.  ``str.format`` ignores extra keyword arguments, so a
+    translation may drop or reorder the msgid's named placeholders; it may
+    not introduce placeholders the msgid does not have (a ``KeyError`` at
+    runtime), use more positional placeholders than the msgid (an
+    ``IndexError``), or use malformed brace syntax (a ``ValueError``).
+
+    Examples for compatible format strings:
+
+    >>> _validate_brace_format('Hello {name}!', 'Hallo {name}!')
+    >>> _validate_brace_format('Hello {name}!', 'Hallo!')
+    >>> _validate_brace_format('Hello {}!', 'Hallo {}!')
+
+    Example for an incompatible format string:
+
+    >>> _validate_brace_format('Hello {name}!', 'Hallo {navn}!')
+    Traceback (most recent call last):
+      ...
+    TranslationError: unknown named placeholder 'navn'
+
+    This function is used by the `python_brace_format` checker.
+
+    :param format: The original format string
+    :param alternative: The alternative format string that should be checked
+                        against format
+    :raises TranslationError: on formatting errors
+    """
+    format_named, format_positional = _parse_brace_format(format)
+    alternative_named, alternative_positional = _parse_brace_format(alternative)
+
+    for name in sorted(alternative_named):
+        if name not in format_named:
+            raise TranslationError(f'unknown named placeholder {name!r}')
+    if alternative_positional > format_positional:
+        raise TranslationError('positional format placeholders are unbalanced')
+
+
 def _find_checkers() -> list[Callable[[Catalog | None, Message], object]]:
     from babel.messages._compat import find_entrypoints
 
@@ -174,7 +262,7 @@ def _find_checkers() -> list[Callable[[Catalog | None, Message], object]]:
     if len(checkers) == 0:
         # if entrypoints are not available or no usable egg-info was found
         # (see #230), just resort to hard-coded checkers
-        return [num_plurals, python_format]
+        return [num_plurals, python_format, python_brace_format]
     return checkers
 
 

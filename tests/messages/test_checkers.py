@@ -20,7 +20,12 @@ from babel.core import Locale, UnknownLocaleError
 from babel.dates import format_datetime
 from babel.messages import Message, checkers
 from babel.messages.catalog import Catalog, TranslationError
-from babel.messages.checkers import _validate_format, python_format
+from babel.messages.checkers import (
+    _validate_brace_format,
+    _validate_format,
+    python_brace_format,
+    python_format,
+)
 from babel.messages.plurals import PLURALS
 from babel.messages.pofile import read_po
 from babel.util import LOCALTZ
@@ -467,3 +472,86 @@ def test__validate_format_invalid(msgid, msgstr, error):
 )
 def test__validate_format_valid(msgid, msgstr):
     _validate_format(msgid, msgstr)
+
+
+@pytest.mark.parametrize(
+    ('msgid', 'msgstr'),
+    [
+        ('foo {name}', 'foo {navn}'),  # renamed placeholder
+        ('foo {name}', 'foo {name} {other}'),  # extra placeholder
+        ('foo {current.__name__}', 'foo {current__name__}'),  # mangled name
+        ("foo '{name}'", "foo '{name]'"),  # invalid brace syntax
+        ('foo {}', 'foo {} {}'),  # extra positional placeholder
+        ('foo {0}', 'foo {0} {1}'),  # extra manual positional placeholder
+        (('foo {name}', 'bar {name} {count}'), ('foo {name}', 'bar {navn}')),
+        (('foo {name}', 'bar {count}'), ('foo {name}', 'bar {count]')),
+    ],
+)
+def test_python_brace_format_invalid(msgid, msgstr):
+    msg = Message(msgid, msgstr)
+    with pytest.raises(TranslationError):
+        python_brace_format(None, msg)
+
+
+@pytest.mark.parametrize(
+    ('msgid', 'msgstr'),
+    [
+        ('foo', 'foo'),
+        ('foo', 'foo {name}'),  # msgid has no braces: not flagged, must not fire
+        ('foo {name}', 'foo {name}'),
+        ('foo {name}', 'foo'),  # dropping a placeholder is fine for str.format
+        ('foo {name} {other}', 'foo {other} {name}'),  # reordering
+        ('foo {name!r}', 'foo {name!r}'),  # conversion
+        ('foo {name:>10}', 'foo {name}'),  # format spec may differ
+        ('foo {{name}}', 'foo {{name}}'),  # escaped braces are not placeholders
+        ('foo {}', 'foo'),  # dropping a positional placeholder is fine
+        ('foo {} bar {}', 'foo {}'),
+        ('foo %(name)s {other}', 'foo %(name)s {other}'),  # both format styles
+        ('foo %s', 'foo %s'),  # not brace format; checker must not fire
+        ('foo {name}', ''),
+        (('foo {name}', 'bar {name} {count}'), ('foo {name}', 'bar {name}')),
+        (('foo {name}', 'bar {name}'), ('foo {name}',)),  # single plural form
+    ],
+)
+def test_python_brace_format_valid(msgid, msgstr):
+    msg = Message(msgid, msgstr)
+    python_brace_format(None, msg)
+
+
+def test_python_brace_format_checker_is_registered():
+    assert python_brace_format in checkers.checkers
+
+
+def test_message_check_reports_brace_format_errors():
+    message = Message('foo {name}', 'foo {navn}')
+    errors = message.check()
+    assert any('unknown named placeholder' in str(error) for error in errors)
+
+
+@pytest.mark.parametrize(
+    ('msgid', 'msgstr'),
+    [
+        ('Hello {name}!', 'Hallo {navn}!'),
+        ('{name}', '{name]'),  # invalid brace syntax in the translation
+        ('{name}', '{0}'),  # named msgid, positional translation
+        ('{}', '{} {}'),
+    ],
+)
+def test__validate_brace_format_invalid(msgid, msgstr):
+    with pytest.raises(TranslationError):
+        _validate_brace_format(msgid, msgstr)
+
+
+@pytest.mark.parametrize(
+    ('msgid', 'msgstr'),
+    [
+        ('Hello {name}!', 'Hallo {name}!'),
+        ('Hello {name}!', 'Hallo!'),
+        ('{name} {other}', '{other} {name}'),
+        ('{} {}', '{}'),
+        ('{name!r:>10}', '{name}'),
+        ('{{}}', '{{}}'),
+    ],
+)
+def test__validate_brace_format_valid(msgid, msgstr):
+    _validate_brace_format(msgid, msgstr)

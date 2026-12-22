@@ -103,6 +103,7 @@ message_extractors = "babel.messages.setuptools_frontend:check_message_extractor
 [project.entry-points."babel.checkers"]
 num_plurals = "babel.messages.checkers:num_plurals"
 python_format = "babel.messages.checkers:python_format"
+python_brace_format = "babel.messages.checkers:python_brace_format"
 
 [project.entry-points."babel.extractors"]
 ignore = "babel.messages.extract:extract_nothing"
